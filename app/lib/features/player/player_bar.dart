@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
@@ -104,6 +106,8 @@ class PlayerBar extends ConsumerWidget {
               ),
             ),
             const SizedBox(width: 12),
+            const _VolumeControl(),
+            const SizedBox(width: 4),
             IconButton(
               icon: const Icon(Icons.close, size: 20),
               visualDensity: VisualDensity.compact,
@@ -114,5 +118,124 @@ class PlayerBar extends ConsumerWidget {
       ),
     ),
   );
+  }
+}
+
+/// 音量控制：滑动条只到 100%；超过 100% 由 ↑ 快捷键临时提升。
+/// 百分比只在改动时以浮标显示，约 0.8 秒后消失。
+class _VolumeControl extends ConsumerStatefulWidget {
+  const _VolumeControl();
+
+  @override
+  ConsumerState<_VolumeControl> createState() => _VolumeControlState();
+}
+
+class _VolumeControlState extends ConsumerState<_VolumeControl> {
+  final GlobalKey _sliderKey = GlobalKey();
+  double _lastVolume = 0;
+  OverlayEntry? _entry;
+  Timer? _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    _lastVolume = ref.read(audioPlayerProvider).volume;
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    _entry?.remove();
+    super.dispose();
+  }
+
+  void _flash(double volume) {
+    final overlay = Overlay.of(context);
+    final box = _sliderKey.currentContext?.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize) return;
+    final rect = box.localToGlobal(Offset.zero) & box.size;
+    _entry?.remove();
+    _entry = OverlayEntry(
+      builder: (ctx) {
+        final scheme = Theme.of(ctx).colorScheme;
+        return Positioned(
+          left: rect.center.dx - 24,
+          top: rect.top - 28,
+          child: IgnorePointer(
+            child: Material(
+              color: Colors.transparent,
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: scheme.inverseSurface,
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: Text(
+                  '${(volume * 100).round()}%',
+                  style: TextStyle(
+                    color: scheme.onInverseSurface,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+    overlay.insert(_entry!);
+    _timer?.cancel();
+    _timer = Timer(const Duration(milliseconds: 800), () {
+      _entry?.remove();
+      _entry = null;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    ref.listen(audioPlayerProvider, (_, next) {
+      if (!mounted) return;
+      if ((next.volume - _lastVolume).abs() < 0.0001) return;
+      _lastVolume = next.volume;
+      _flash(next.volume);
+    });
+    final player = ref.watch(audioPlayerProvider);
+    final scheme = Theme.of(context).colorScheme;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(
+          player.volume <= 0
+              ? Icons.volume_off_outlined
+              : (player.volume > 1
+                  ? Icons.volume_up
+                  : Icons.volume_up_outlined),
+          size: 18,
+          color: scheme.onSurfaceVariant,
+        ),
+        SizedBox(
+          key: _sliderKey,
+          width: 110,
+          child: SliderTheme(
+            data: SliderTheme.of(context).copyWith(
+              trackHeight: 2,
+              thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 5),
+              overlayShape: const RoundSliderOverlayShape(overlayRadius: 10),
+            ),
+            child: Slider(
+              value: player.volume.clamp(0.0, 1.0),
+              max: 1,
+              onChangeStart: (_) {
+                // 触摸滑动条时退出 >100% 的临时增强，回到 0..100% 范围。
+                if (player.volume > 1.0) player.setVolume(1.0);
+              },
+              onChanged: player.setVolume,
+            ),
+          ),
+        ),
+      ],
+    );
   }
 }

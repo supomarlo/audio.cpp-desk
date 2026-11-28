@@ -231,6 +231,57 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     );
   }
 
+  Widget _shortcutRow(
+    BuildContext context,
+    List<String> keys,
+    String description,
+  ) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 96,
+            child: Wrap(
+              spacing: 4,
+              runSpacing: 4,
+              children: [
+                for (final key in keys)
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: scheme.surfaceContainerHighest,
+                      border: Border.all(color: scheme.outlineVariant),
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    child: Text(
+                      key,
+                      style: const TextStyle(
+                        fontFamily: 'Consolas',
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Padding(
+              padding: const EdgeInsets.only(top: 3),
+              child: Text(description, style: textTheme.bodyMedium),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   InputDecoration _dirDecoration(
     String label,
     String hint,
@@ -447,6 +498,43 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                         ),
                       ),
                     ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                            dict['settings.shortcuts'] ?? 'Player shortcuts',
+                            style: textTheme.titleMedium),
+                        const SizedBox(height: 8),
+                        _shortcutRow(
+                          context,
+                          [dict['settings.shortcuts.space'] ?? 'Space'],
+                          dict['settings.shortcuts.play'] ?? 'Play / pause',
+                        ),
+                        _shortcutRow(
+                          context,
+                          const ['←', '→'],
+                          dict['settings.shortcuts.seek'] ??
+                              'Seek back / forward 5 seconds',
+                        ),
+                        _shortcutRow(
+                          context,
+                          const ['↑', '↓'],
+                          dict['settings.shortcuts.volume'] ??
+                              'Volume -5% / +5%',
+                        ),
+                        _shortcutRow(
+                          context,
+                          const ['Esc'],
+                          dict['settings.shortcuts.stop'] ?? 'Stop playback',
+                        ),
+                      ],
+                    ),
                   ),
                 ),
                 const SizedBox(height: 12),

@@ -10,20 +10,31 @@ import '../core/app_logger.dart';
 import '../core/app_paths.dart';
 import '../core/model_library_store.dart';
 import '../core/variant_key.dart';
+import '../core/voice_collection_store.dart';
 import '../core/voice_library_store.dart';
 import '../models/model_catalog_entry.dart';
 import '../models/model_spec.dart';
+import '../models/voice_collection.dart';
 import '../models/voice_entry.dart';
 import 'app_providers.dart';
 import 'catalog_providers.dart';
 
 class VoiceLibraryState {
-  const VoiceLibraryState({this.voices = const []});
+  const VoiceLibraryState({
+    this.voices = const [],
+    this.collections = const [],
+  });
 
   final List<VoiceEntry> voices;
+  final List<VoiceCollection> collections;
 
-  VoiceLibraryState copyWith({List<VoiceEntry>? voices}) => VoiceLibraryState(
+  VoiceLibraryState copyWith({
+    List<VoiceEntry>? voices,
+    List<VoiceCollection>? collections,
+  }) =>
+      VoiceLibraryState(
         voices: voices ?? this.voices,
+        collections: collections ?? this.collections,
       );
 }
 
@@ -31,10 +42,17 @@ class VoiceLibraryController extends StateNotifier<VoiceLibraryState> {
   VoiceLibraryController({required AppPaths paths})
       : _paths = paths,
         _store = VoiceLibraryStore(paths),
-        super(VoiceLibraryState(voices: VoiceLibraryStore(paths).load()));
+        _collectionStore = VoiceCollectionStore(paths),
+        super(_load(paths));
+
+  static VoiceLibraryState _load(AppPaths paths) => VoiceLibraryState(
+        voices: VoiceLibraryStore(paths).load(),
+        collections: VoiceCollectionStore(paths).load(),
+      );
 
   final AppPaths _paths;
   final VoiceLibraryStore _store;
+  final VoiceCollectionStore _collectionStore;
 
   Future<void> add(VoiceEntry entry) async {
     state = state.copyWith(voices: [...state.voices, entry]);
@@ -72,6 +90,7 @@ class VoiceLibraryController extends StateNotifier<VoiceLibraryState> {
     String? text,
     String? description,
     String? language,
+    String? collectionId,
   }) async {
     final id = 'v${DateTime.now().millisecondsSinceEpoch}';
     final source = File(sourcePath);
@@ -82,6 +101,7 @@ class VoiceLibraryController extends StateNotifier<VoiceLibraryState> {
       id: id,
       name: name.trim(),
       type: 'file',
+      collectionId: collectionId,
       audioPath: target.path,
       text: (text == null || text.trim().isEmpty) ? null : text.trim(),
       description: (description == null || description.trim().isEmpty)
@@ -99,6 +119,64 @@ class VoiceLibraryController extends StateNotifier<VoiceLibraryState> {
 
   bool containsRef(String type, String value) =>
       state.voices.any((v) => v.type == type && v.ref == value);
+
+  /// 新建音色集合（与历史会话集合相互独立）。
+  VoiceCollection createCollection(String name) {
+    final now = DateTime.now();
+    var id = 'c${now.millisecondsSinceEpoch}';
+    var n = 0;
+    while (state.collections.any((c) => c.id == id)) {
+      n++;
+      id = 'c${now.millisecondsSinceEpoch}-$n';
+    }
+    final c = VoiceCollection(
+      id: id,
+      name: name.trim(),
+      createdAtMs: now.millisecondsSinceEpoch,
+      updatedAtMs: now.millisecondsSinceEpoch,
+    );
+    state = state.copyWith(collections: [...state.collections, c]);
+    _collectionStore.save(state.collections);
+    return c;
+  }
+
+  Future<void> renameCollection(String id, String name) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    state = state.copyWith(
+      collections: state.collections.map((c) {
+        if (c.id != id) return c;
+        c.name = name.trim();
+        c.updatedAtMs = now;
+        return c;
+      }).toList(),
+    );
+    _collectionStore.save(state.collections);
+  }
+
+  /// 删除集合：其中的音色保留，回到「未归类」。
+  Future<void> deleteCollection(String id) async {
+    for (final v in state.voices) {
+      if (v.collectionId == id) v.collectionId = null;
+    }
+    state = state.copyWith(
+      collections: state.collections.where((c) => c.id != id).toList(),
+      voices: [...state.voices],
+    );
+    _store.save(state.voices);
+    _collectionStore.save(state.collections);
+  }
+
+  /// 设置音色归属；[collectionId] 为 null 表示未归类。
+  Future<void> setVoiceCollection(String voiceId, String? collectionId) async {
+    for (final v in state.voices) {
+      if (v.id == voiceId) {
+        v.collectionId = collectionId;
+        break;
+      }
+    }
+    state = state.copyWith(voices: [...state.voices]);
+    _store.save(state.voices);
+  }
 
   Future<void> update(String id,
       {String? name,
@@ -219,6 +297,13 @@ class ModelLibraryController extends StateNotifier<ModelLibraryState> {
     _store.save(entries);
   }
 }
+
+/// 已展开的音色集合 id；默认全部折叠（与历史一致）。
+final voiceCollectionExpandedProvider =
+    StateProvider<Set<String>>((ref) => <String>{});
+
+/// 未归类区默认展开。
+final voiceUnfiledExpandedProvider = StateProvider<bool>((ref) => true);
 
 final voiceLibraryProvider =
     StateNotifierProvider<VoiceLibraryController, VoiceLibraryState>((ref) {

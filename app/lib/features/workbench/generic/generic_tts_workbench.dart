@@ -23,7 +23,7 @@ class GenericTtsWorkbench extends StatelessWidget {
 
   /// 仅 file 类型的参考音色。
   final List<VoiceEntry> voices;
-  final VoidCallback onSubmit;
+  final VoidCallback? onSubmit;
 
   void _onVoiceChanged(String id) {
     VoiceEntry? selected;

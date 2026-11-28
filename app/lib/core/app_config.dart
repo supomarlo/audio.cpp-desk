@@ -23,6 +23,7 @@ class AppConfig {
     this.locale,
     this.lastUsedPackageId = '',
     this.sessionPanelWidth = 360,
+    this.playerVolume = 1.0,
     Map<String, Map<String, String>>? modelParams,
   }) : modelParams = modelParams ?? {};
 
@@ -42,6 +43,9 @@ class AppConfig {
   String? locale;
   String lastUsedPackageId;
   int sessionPanelWidth;
+
+  /// 播放器音量（0..1，持久化上限 100%）；运行时允许临时超过 1.0。
+  double playerVolume;
 
   /// 各 family 的「高级参数」最后配置值：family → {optionName: value}。
   Map<String, Map<String, String>> modelParams;
@@ -71,6 +75,7 @@ class AppConfig {
       'locale': locale,
       'last_used_package_id': lastUsedPackageId,
       'session_panel_width': sessionPanelWidth,
+      'player_volume': playerVolume,
       'model_params': modelParams,
     };
   }
@@ -94,6 +99,9 @@ class AppConfig {
       locale: json['locale'] as String?,
       lastUsedPackageId: json['last_used_package_id'] as String? ?? '',
       sessionPanelWidth: (json['session_panel_width'] as num?)?.toInt() ?? 360,
+      playerVolume: ((json['player_volume'] as num?)?.toDouble() ?? 1.0)
+          .clamp(0.0, 1.0)
+          .toDouble(),
       modelParams: _parseModelParams(json['model_params']),
     );
   }
@@ -154,6 +162,7 @@ class AppConfig {
       locale: locale,
       lastUsedPackageId: lastUsedPackageId,
       sessionPanelWidth: sessionPanelWidth,
+      playerVolume: playerVolume.clamp(0.0, 1.0).toDouble(),
       modelParams: modelParams,
     );
   }

@@ -12,6 +12,9 @@ final appPathsProvider = Provider<AppPaths>((ref) {
 /// 主界面当前页索引（侧栏导航；供跨页跳转使用）。
 final homeTabProvider = StateProvider<int>((ref) => 0);
 
+/// 工作台“下载模型”跳转到模型库时携带的一次性搜索关键字。
+final modelsSearchQueryProvider = StateProvider<String>((ref) => '');
+
 /// 跨页一次性提示：其它页面写入后，工作台在页内 SnackBar 展示并清空。
 final workbenchNoticeProvider = StateProvider<String?>((ref) => null);
 

@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.1.6
+
+**New**
+- Workbench player keyboard shortcuts: Space to play or pause, ←/→ to seek back or forward, ↑/↓ to adjust volume, Esc to stop.
+- Player volume can be boosted temporarily up to 200%.
+- Voice library collections: create, rename and delete collections, and move voices between them.
+
+**Fixes**
+- Fix leftover cards after collapsing a category in the model library when groups share the same name.
+- Keep precision suffixes in duplicate model group titles so they can be told apart.
+- When a recorded task is replayed and its model is unavailable, prompt to download or cancel instead of switching to another model.
+
+**Improvements**
+- Limit the task queue height and scroll it independently so it does not crowd out the session records.
+- Show the voice's collection in the workbench voice dropdown.
+
 ## 0.1.5
 
 > This release targets the new audio.cpp 0.9.3 interfaces. Use audio.cpp 0.9.3 or newer.

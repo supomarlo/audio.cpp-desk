@@ -4,6 +4,7 @@ class VoiceEntry {
     required this.name,
     required this.type,
     this.family,
+    this.collectionId,
     this.ref,
     this.language,
     this.gender,
@@ -18,6 +19,9 @@ class VoiceEntry {
   String name;
   final String type;
   String? family;
+
+  /// 所属音色集合 id（单归属；null=未归类）。
+  String? collectionId;
   String? ref;
   String? language;
   String? gender;
@@ -30,6 +34,7 @@ class VoiceEntry {
   VoiceEntry copyWith({
     String? name,
     String? family,
+    String? collectionId,
     String? ref,
     String? language,
     String? gender,
@@ -43,6 +48,7 @@ class VoiceEntry {
       name: name ?? this.name,
       type: type,
       family: family ?? this.family,
+      collectionId: collectionId ?? this.collectionId,
       ref: ref ?? this.ref,
       language: language ?? this.language,
       gender: gender ?? this.gender,
@@ -60,6 +66,7 @@ class VoiceEntry {
       name: json['name'] as String? ?? '',
       type: json['type'] as String? ?? 'spec',
       family: json['family'] as String?,
+      collectionId: json['collection_id'] as String?,
       ref: json['ref'] as String?,
       language: json['language'] as String?,
       gender: json['gender'] as String?,
@@ -79,6 +86,7 @@ class VoiceEntry {
       'name': name,
       'type': type,
       'family': family,
+      'collection_id': collectionId,
       'ref': ref,
       'language': language,
       'gender': gender,

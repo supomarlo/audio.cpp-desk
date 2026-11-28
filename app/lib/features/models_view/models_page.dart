@@ -35,6 +35,20 @@ class _ModelsPageState extends ConsumerState<ModelsPage> {
   bool _installedCollapsed = false;
 
   @override
+  void initState() {
+    super.initState();
+    // 覆盖“模型库尚未构建时就已写入搜索关键字”的情况。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final q = ref.read(modelsSearchQueryProvider);
+      if (q.isEmpty) return;
+      ref.read(modelsSearchQueryProvider.notifier).state = '';
+      _searchCtrl.text = q;
+      setState(() => _query = q);
+    });
+  }
+
+  @override
   void dispose() {
     _searchCtrl.dispose();
     super.dispose();
@@ -61,6 +75,14 @@ class _ModelsPageState extends ConsumerState<ModelsPage> {
     final lib = ref.watch(modelLibraryProvider);
     final showExp = ref.watch(appConfigProvider).showExperimental;
     final dict = ref.watch(stringsProvider);
+
+    // 工作台“下载模型”跳转：一次性带入搜索关键字。
+    ref.listen<String>(modelsSearchQueryProvider, (_, next) {
+      if (next.isEmpty || !mounted) return;
+      _searchCtrl.text = next;
+      setState(() => _query = next);
+      ref.read(modelsSearchQueryProvider.notifier).state = '';
+    });
 
     final q = _query.trim().toLowerCase();
     final entries = lib.entries.where((e) {
@@ -307,7 +329,7 @@ class _ModelsPageState extends ConsumerState<ModelsPage> {
           if (!_installedCollapsed)
             for (final g in installedGroups)
               _ModelCard(
-                key: ValueKey(g.name),
+                key: ValueKey(g.id),
                 group: g,
                 onTap: () => _showDetail(context, g),
                 onDownload: () => _showDownload(context, g),
@@ -393,7 +415,11 @@ class _ModelsPageState extends ConsumerState<ModelsPage> {
       final key = '${e.family}|$base';
       final g = map.putIfAbsent(
         key,
-        () => _ModelGroup(name: _stripSpecName(e.displayName)),
+        () => _ModelGroup(
+          id: key,
+          name: _stripSpecName(e.displayName),
+          rawName: e.displayName,
+        ),
       );
       g.packages.add(e);
     }
@@ -411,7 +437,31 @@ class _ModelsPageState extends ConsumerState<ModelsPage> {
     }
     final list = map.values.toList();
     list.sort((a, b) => a.name.compareTo(b.name));
+    _applyDisplayNames(list);
     return list;
+  }
+
+  /// 剥掉精度后缀后重名的分组（如 MOSS 的 BF16 / Q8_0）保留精度后缀，
+  /// 避免模型库里出现两张同名卡片；不重名的分组沿用 [_ModelGroup.name]。
+  static void _applyDisplayNames(List<_ModelGroup> groups) {
+    final nameCount = <String, int>{};
+    for (final g in groups) {
+      nameCount[g.name] = (nameCount[g.name] ?? 0) + 1;
+    }
+    for (final g in groups) {
+      if ((nameCount[g.name] ?? 0) > 1) {
+        g.displayName = g.rawName.replaceAll(RegExp(r'\s+GGUF$'), '');
+      }
+    }
+    // 极端情况下还原精度后仍重名，补包名兜底，保证标题可区分。
+    final seen = <String, int>{};
+    for (final g in groups) {
+      final n = (seen[g.displayName] ?? 0) + 1;
+      seen[g.displayName] = n;
+      if (n > 1) {
+        g.displayName = '${g.displayName} (${g.packages.first.packageId})';
+      }
+    }
   }
 
   static int _precisionRank(String packageId) {
@@ -443,7 +493,7 @@ class _ModelsPageState extends ConsumerState<ModelsPage> {
 
   static String _stripSpecName(String name) => name.replaceAll(
       RegExp(
-          r'\s+(Q8_0|BF16|F16|Original-Dtype|Original|Safetensors)(\s+GGUF)?$'),
+          r'\s+(Q8_0|BF16|F16|F32|FP32|Q4_K_M|Q4_K|Q4_0|Original-Dtype|Original|Safetensors)(\s+GGUF)?$'),
       '');
 
   Future<void> _openUrl(String url) async {
@@ -475,7 +525,7 @@ class _ModelsPageState extends ConsumerState<ModelsPage> {
           final dict = ref.watch(stringsProvider);
           return StatefulBuilder(
             builder: (ctx, setDialogState) => AlertDialog(
-              title: Text(g.name),
+              title: Text(g.displayName),
               content: SizedBox(
                 width: 520,
                 child: SingleChildScrollView(
@@ -838,9 +888,22 @@ class _ModelsPageState extends ConsumerState<ModelsPage> {
 }
 
 class _ModelGroup {
-  _ModelGroup({required this.name});
+  _ModelGroup({required this.id, required this.name, required this.rawName})
+      : displayName = name;
 
+  /// 分组唯一标识（`family|去掉精度后缀的包名`）。
+  ///
+  /// 不能拿 [name] 当 widget key：不同分组的显示名可能相同（如 MOSS 的
+  /// BF16 / Q8_0 变体都剥成同一个名字），重复 key 会让折叠时残留卡片。
+  final String id;
   final String name;
+
+  /// 首个包的原始显示名（含精度后缀），用于重名时还原区分度。
+  final String rawName;
+
+  /// 卡片/弹窗实际展示的标题，默认等于 [name]。
+  String displayName;
+
   final List<ModelCatalogEntry> packages = [];
 
   ModelCatalogEntry get first => packages.first;
@@ -956,7 +1019,7 @@ class _CategorySectionState extends State<_CategorySection> {
         if (_expanded)
           for (final g in widget.groups)
             _ModelCard(
-                key: ValueKey(g.name),
+                key: ValueKey(g.id),
                 group: g,
                 onTap: () => widget.onDetail(g),
                 onDownload: () => widget.onDownload(g),
@@ -1223,7 +1286,7 @@ class _ModelCard extends ConsumerWidget {
                       children: [
                         Flexible(
                           child: Text(
-                            g.name,
+                            g.displayName,
                             overflow: TextOverflow.ellipsis,
                             style: theme.textTheme.titleMedium,
                           ),
@@ -1536,7 +1599,7 @@ class _DownloadDialogState extends ConsumerState<_DownloadDialog> {
     }
     final manager = ref.read(downloadManagerProvider);
     unawaited(manager.start(
-      groupName: widget.group.name,
+      groupName: widget.group.displayName,
       request: ModelDownloadRequest(
         packageId: p.packageId,
         repo: endpoint?.repo ?? p.sourceRepo,
@@ -1557,7 +1620,7 @@ class _DownloadDialogState extends ConsumerState<_DownloadDialog> {
     final dict = ref.watch(stringsProvider);
     return AlertDialog(
       title: Text(
-          dictTpl(dict, 'models.download.title', {'name': widget.group.name})),
+          dictTpl(dict, 'models.download.title', {'name': widget.group.displayName})),
       content: SizedBox(
         width: 540,
         child: SingleChildScrollView(
@@ -2066,7 +2129,7 @@ class _ManageModelDialogState extends ConsumerState<_ManageModelDialog> {
           });
     return AlertDialog(
       title: Text(
-          dictTpl(dict, 'models.manage.title', {'name': widget.group.name})),
+          dictTpl(dict, 'models.manage.title', {'name': widget.group.displayName})),
       content: SizedBox(
         width: 680,
         child: SingleChildScrollView(

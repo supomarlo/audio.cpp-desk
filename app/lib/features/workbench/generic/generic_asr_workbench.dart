@@ -25,7 +25,7 @@ class GenericAsrWorkbench extends StatelessWidget {
   final ModelSpec spec;
   final Map<String, String> dict;
   final VoidCallback onPickAudio;
-  final VoidCallback onSubmit;
+  final VoidCallback? onSubmit;
   final GenerationRecord? selectedRecord;
 
   Future<void> _copy(BuildContext context, GenerationRecord record) async {

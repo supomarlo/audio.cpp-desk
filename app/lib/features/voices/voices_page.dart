@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import '../../core/audio_transcoder.dart';
 import '../../core/glyph.dart';
 import '../../localization/strings.dart';
+import '../../models/voice_collection.dart';
 import '../../models/voice_entry.dart';
 import '../../providers/app_providers.dart';
 import '../../providers/library_providers.dart';
@@ -76,6 +77,7 @@ class VoicesPage extends ConsumerWidget {
             text: result.text,
             description: result.description,
             language: result.language,
+            collectionId: result.collectionId,
           );
     } finally {
       if (tmp != null) {
@@ -88,8 +90,10 @@ class VoicesPage extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final voices = ref.watch(voiceLibraryProvider).voices;
+    final state = ref.watch(voiceLibraryProvider);
     final dict = ref.watch(stringsProvider);
+    final expanded = ref.watch(voiceCollectionExpandedProvider);
+    final unfiledOpen = ref.watch(voiceUnfiledExpandedProvider);
 
     return Padding(
       padding: const EdgeInsets.all(16),
@@ -103,62 +107,346 @@ class VoicesPage extends ConsumerWidget {
                     style: Theme.of(context).textTheme.headlineSmall),
               ),
               TextButton.icon(
+                onPressed: () => _newCollection(ref, context),
+                icon: const Icon(Icons.create_new_folder_outlined),
+                label: Text(dict['collection.new'] ?? 'New collection'),
+              ),
+              const SizedBox(width: 8),
+              TextButton.icon(
                 onPressed: () => _addVoice(ref, context),
                 icon: const Icon(Icons.add),
                 label: Text(dict['voices.add'] ?? 'Add'),
               ),
             ],
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 12),
           Expanded(
-            child: voices.isEmpty
-                ? Center(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(Icons.record_voice_over,
-                            size: 48, color: Colors.grey),
-                        const SizedBox(height: 12),
-                        Text(dict['voices.empty'] ?? 'No voices'),
-                        const SizedBox(height: 4),
-                        Text(
-                            dict['voices.emptyHint'] ??
-                                'Click "Add" at the top right to create a voice.',
-                            style: const TextStyle(color: Colors.grey)),
-                      ],
-                    ),
-                  )
-                : LayoutBuilder(
-                    builder: (context, constraints) {
-                      final cols =
-                          (constraints.maxWidth / 300).floor().clamp(1, 6);
-                      return GridView.builder(
-                        padding: EdgeInsets.zero,
-                        gridDelegate:
-                            SliverGridDelegateWithFixedCrossAxisCount(
-                          crossAxisCount: cols,
-                          mainAxisExtent: 72,
-                          mainAxisSpacing: 8,
-                          crossAxisSpacing: 8,
-                        ),
-                        itemCount: voices.length,
-                        itemBuilder: (context, i) => _VoiceCard(
-                          voice: voices[i],
-                          onEdit: () => showDialog<void>(
-                            context: context,
-                            builder: (_) =>
-                                _ManageVoiceDialog(voice: voices[i]),
-                          ),
-                          onDelete: () =>
-                              _confirmDelete(context, ref, voices[i]),
-                        ),
-                      );
-                    },
-                  ),
+            child: _buildSections(
+              ref,
+              context,
+              state.voices,
+              state.collections,
+              expanded,
+              unfiledOpen,
+              dict,
+            ),
           ),
         ],
       ),
     );
+  }
+
+  Widget _buildSections(
+    WidgetRef ref,
+    BuildContext context,
+    List<VoiceEntry> voices,
+    List<VoiceCollection> collections,
+    Set<String> expanded,
+    bool unfiledOpen,
+    Map<String, String> dict,
+  ) {
+    if (voices.isEmpty && collections.isEmpty) {
+      return _emptyState(dict);
+    }
+
+    final validIds = collections.map((c) => c.id).toSet();
+    final grouped = <String?, List<VoiceEntry>>{};
+    for (final v in voices) {
+      final cid = v.collectionId;
+      final key = (cid != null && validIds.contains(cid)) ? cid : null;
+      grouped.putIfAbsent(key, () => []).add(v);
+    }
+
+    final children = <Widget>[];
+    final unfiled = grouped[null] ?? const <VoiceEntry>[];
+    if (unfiled.isNotEmpty) {
+      children.add(InkWell(
+        onTap: () => ref
+            .read(voiceUnfiledExpandedProvider.notifier)
+            .state = !unfiledOpen,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 6),
+          child: Row(
+            children: [
+              Icon(unfiledOpen ? Icons.expand_less : Icons.expand_more,
+                  size: 18),
+              const SizedBox(width: 2),
+              Text(dict['collection.none'] ?? 'Unfiled',
+                  style: Theme.of(context).textTheme.titleSmall),
+              const SizedBox(width: 6),
+              Text('(${unfiled.length})',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: Colors.grey,
+                      )),
+            ],
+          ),
+        ),
+      ));
+      if (unfiledOpen) children.add(_voiceGrid(ref, context, unfiled));
+    }
+
+    for (final c in collections) {
+      final list = grouped[c.id] ?? const <VoiceEntry>[];
+      final open = expanded.contains(c.id);
+      children.add(InkWell(
+        onTap: () {
+          final next = Set<String>.of(expanded);
+          if (open) {
+            next.remove(c.id);
+          } else {
+            next.add(c.id);
+          }
+          ref.read(voiceCollectionExpandedProvider.notifier).state = next;
+        },
+        child: Padding(
+          padding: const EdgeInsets.only(top: 8, bottom: 2),
+          child: Row(
+            children: [
+              Icon(open ? Icons.expand_less : Icons.expand_more, size: 18),
+              const Icon(Icons.folder_outlined, size: 18),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  c.name.isEmpty
+                      ? (dict['collection.unnamed'] ?? 'Collection')
+                      : c.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.titleSmall,
+                ),
+              ),
+              if (c.note.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: Tooltip(
+                    message: c.note,
+                    child: const Icon(Icons.sticky_note_2_outlined, size: 16),
+                  ),
+                ),
+              IconButton(
+                icon: const Icon(Icons.edit_outlined, size: 18),
+                tooltip: dict['collection.rename'] ?? 'Rename collection',
+                onPressed: () => _renameCollection(ref, context, c),
+              ),
+              IconButton(
+                icon: const Icon(Icons.delete_outline, size: 18),
+                tooltip: dict['collection.delete'] ?? 'Delete collection',
+                onPressed: () => _deleteCollection(ref, context, c),
+              ),
+            ],
+          ),
+        ),
+      ));
+      if (open) {
+        if (list.isEmpty) {
+          children.add(Padding(
+            padding: const EdgeInsets.only(left: 26, bottom: 8),
+            child: Text(
+              dict['voices.collection.empty'] ??
+                  'No voices in this collection',
+              style: const TextStyle(color: Colors.grey),
+            ),
+          ));
+        } else {
+          children.add(_voiceGrid(ref, context, list));
+        }
+      }
+    }
+
+    if (children.isEmpty) {
+      return Center(
+        child: Text(
+          dict['voices.collection.empty'] ?? 'No voices in this collection',
+          style: const TextStyle(color: Colors.grey),
+        ),
+      );
+    }
+    return ListView(padding: EdgeInsets.zero, children: children);
+  }
+
+  Widget _voiceGrid(
+    WidgetRef ref,
+    BuildContext context,
+    List<VoiceEntry> voices,
+  ) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final cols = (constraints.maxWidth / 300).floor().clamp(1, 6);
+        return GridView.builder(
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          padding: const EdgeInsets.only(bottom: 8),
+          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: cols,
+            mainAxisExtent: 72,
+            mainAxisSpacing: 8,
+            crossAxisSpacing: 8,
+          ),
+          itemCount: voices.length,
+          itemBuilder: (context, i) => _VoiceCard(
+            voice: voices[i],
+            onEdit: () => showDialog<void>(
+              context: context,
+              builder: (_) => _ManageVoiceDialog(voice: voices[i]),
+            ),
+            onDelete: () => _confirmDelete(context, ref, voices[i]),
+            onMove: () => _moveVoice(ref, context, voices[i]),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _emptyState(Map<String, String> dict) {
+    return Center(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(Icons.record_voice_over, size: 48, color: Colors.grey),
+          const SizedBox(height: 12),
+          Text(dict['voices.empty'] ?? 'No voices'),
+          const SizedBox(height: 4),
+          Text(
+            dict['voices.emptyHint'] ??
+                'Click "Add" at the top right to create a voice.',
+            style: const TextStyle(color: Colors.grey),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<String?> _askCollectionName(
+    WidgetRef ref,
+    BuildContext context,
+    String title, {
+    String initial = '',
+  }) async {
+    final dict = ref.read(stringsProvider);
+    final ctrl = TextEditingController(text: initial);
+    try {
+      return await showDialog<String>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(title),
+          content: TextField(
+            controller: ctrl,
+            autofocus: true,
+            decoration: InputDecoration(
+              labelText: dict['collection.label'] ?? 'Collection',
+              border: const OutlineInputBorder(),
+            ),
+            onSubmitted: (v) => Navigator.pop(ctx, v),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: Text(dict['common.cancel'] ?? 'Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, ctrl.text),
+              child: Text(dict['common.save'] ?? 'Save'),
+            ),
+          ],
+        ),
+      );
+    } finally {
+      ctrl.dispose();
+    }
+  }
+
+  Future<void> _newCollection(WidgetRef ref, BuildContext context) async {
+    final dict = ref.read(stringsProvider);
+    final name = await _askCollectionName(
+      ref,
+      context,
+      dict['collection.new'] ?? 'New collection',
+    );
+    if (name == null || name.trim().isEmpty) return;
+    ref.read(voiceLibraryProvider.notifier).createCollection(name);
+  }
+
+  Future<void> _renameCollection(
+    WidgetRef ref,
+    BuildContext context,
+    VoiceCollection c,
+  ) async {
+    final dict = ref.read(stringsProvider);
+    final name = await _askCollectionName(
+      ref,
+      context,
+      dict['collection.rename'] ?? 'Rename collection',
+      initial: c.name,
+    );
+    if (name == null || name.trim().isEmpty) return;
+    await ref.read(voiceLibraryProvider.notifier).renameCollection(c.id, name);
+  }
+
+  Future<void> _deleteCollection(
+    WidgetRef ref,
+    BuildContext context,
+    VoiceCollection c,
+  ) async {
+    final dict = ref.read(stringsProvider);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(dict['collection.delete'] ?? 'Delete collection'),
+        content: Text(dict['voices.collection.deleteConfirm'] ??
+            'Remove this collection? Its voices are kept as unfiled.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(dict['common.cancel'] ?? 'Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(dict['common.delete'] ?? 'Delete'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    await ref.read(voiceLibraryProvider.notifier).deleteCollection(c.id);
+    final expanded = ref.read(voiceCollectionExpandedProvider);
+    if (expanded.contains(c.id)) {
+      final next = Set<String>.of(expanded)..remove(c.id);
+      ref.read(voiceCollectionExpandedProvider.notifier).state = next;
+    }
+  }
+
+  Future<void> _moveVoice(
+    WidgetRef ref,
+    BuildContext context,
+    VoiceEntry v,
+  ) async {
+    final dict = ref.read(stringsProvider);
+    final collections = ref.read(voiceLibraryProvider).collections;
+    final result = await showDialog<String?>(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        title: Text(dict['collection.move'] ?? 'Move to collection'),
+        children: [
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(ctx, ''),
+            child: Text(dict['collection.none'] ?? 'Unfiled'),
+          ),
+          for (final c in collections)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(ctx, c.id),
+              child: Text(
+                c.name.isNotEmpty
+                    ? c.name
+                    : (dict['collection.unnamed'] ?? 'Collection'),
+              ),
+            ),
+        ],
+      ),
+    );
+    if (result == null) return;
+    await ref
+        .read(voiceLibraryProvider.notifier)
+        .setVoiceCollection(v.id, result.isEmpty ? null : result);
   }
 
 Future<void> _confirmDelete(
@@ -198,11 +486,13 @@ class _VoiceCard extends ConsumerWidget {
     required this.voice,
     required this.onEdit,
     required this.onDelete,
+    required this.onMove,
   });
 
   final VoiceEntry voice;
   final VoidCallback onEdit;
   final VoidCallback onDelete;
+  final VoidCallback onMove;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -255,6 +545,7 @@ class _VoiceCard extends ConsumerWidget {
                 padding: EdgeInsets.zero,
                 constraints: const BoxConstraints(),
                 onSelected: (val) {
+                  if (val == 'move') onMove();
                   if (val == 'edit') onEdit();
                   if (val == 'delete') onDelete();
                 },
@@ -266,6 +557,16 @@ class _VoiceCard extends ConsumerWidget {
                         const Icon(Icons.edit_outlined, size: 18),
                         const SizedBox(width: 8),
                         Text(dict['voices.editTooltip'] ?? 'Edit'),
+                      ],
+                    ),
+                  ),
+                  PopupMenuItem(
+                    value: 'move',
+                    child: Row(
+                      children: [
+                        const Icon(Icons.drive_file_move_outline, size: 18),
+                        const SizedBox(width: 8),
+                        Text(dict['collection.move'] ?? 'Move to collection'),
                       ],
                     ),
                   ),
@@ -295,12 +596,14 @@ class _NewVoiceData {
       required this.sourcePath,
       this.text,
       this.description,
-      this.language});
+      this.language,
+      this.collectionId});
   final String name;
   final String sourcePath;
   final String? text;
   final String? description;
   final String? language;
+  final String? collectionId;
 }
 
 class _ManageVoiceDialog extends ConsumerStatefulWidget {
@@ -320,6 +623,7 @@ class _ManageVoiceDialogState extends ConsumerState<_ManageVoiceDialog> {
       TextEditingController(text: widget.voice.description ?? '');
   late final _languageCtrl =
       TextEditingController(text: widget.voice.language ?? '');
+  late String _collectionValue = widget.voice.collectionId ?? '';
 
   @override
   void dispose() {
@@ -359,6 +663,10 @@ class _ManageVoiceDialogState extends ConsumerState<_ManageVoiceDialog> {
   @override
   Widget build(BuildContext context) {
     final dict = ref.read(stringsProvider);
+    final collections = ref.watch(voiceLibraryProvider).collections;
+    final collectionValue = collections.any((c) => c.id == _collectionValue)
+        ? _collectionValue
+        : '';
     return AlertDialog(
       title: Text(dict['voices.editLabel'] ?? 'Edit'),
       content: SizedBox(
@@ -383,6 +691,39 @@ class _ManageVoiceDialogState extends ConsumerState<_ManageVoiceDialog> {
                 labelText: dict['voices.langLabel'] ?? 'Language (optional)',
                 helperText: dict['voices.langHelper'] ?? 'e.g. zh / en / ja',
                 border: const OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 12),
+            InputDecorator(
+              decoration: InputDecoration(
+                labelText: dict['collection.label'] ?? 'Collection',
+                border: const OutlineInputBorder(),
+                isDense: true,
+              ),
+              child: DropdownButtonHideUnderline(
+                child: DropdownButton<String>(
+                  value: collectionValue,
+                  isExpanded: true,
+                  isDense: true,
+                  items: [
+                    DropdownMenuItem(
+                      value: '',
+                      child: Text(dict['collection.none'] ?? 'Unfiled'),
+                    ),
+                    for (final c in collections)
+                      DropdownMenuItem(
+                        value: c.id,
+                        child: Text(
+                          c.name.isEmpty
+                              ? (dict['collection.unnamed'] ?? 'Collection')
+                              : c.name,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                  ],
+                  onChanged: (v) =>
+                      setState(() => _collectionValue = v ?? ''),
+                ),
               ),
             ),
             const SizedBox(height: 12),
@@ -421,17 +762,22 @@ class _ManageVoiceDialogState extends ConsumerState<_ManageVoiceDialog> {
           child: Text(dict['common.cancel'] ?? 'Cancel'),
         ),
         FilledButton(
-          onPressed: () {
+          onPressed: () async {
             final name = _nameCtrl.text.trim();
             if (name.isEmpty) return;
-            ref.read(voiceLibraryProvider.notifier).update(
+            final ctrl = ref.read(voiceLibraryProvider.notifier);
+            await ctrl.update(
                   widget.voice.id,
                   name: name,
                   text: _textCtrl.text,
                   description: _descCtrl.text,
                   language: _languageCtrl.text,
                 );
-            Navigator.pop(context);
+            await ctrl.setVoiceCollection(
+              widget.voice.id,
+              collectionValue.isEmpty ? null : collectionValue,
+            );
+            if (context.mounted) Navigator.pop(context);
           },
           child: Text(dict['common.save'] ?? 'Save'),
         ),
@@ -452,6 +798,7 @@ class _AddVoiceDialogState extends ConsumerState<_AddVoiceDialog> {
   final _textCtrl = TextEditingController();
   final _descCtrl = TextEditingController();
   final _languageCtrl = TextEditingController();
+  late String _collectionValue = '';
   String? _selectedPath;
 
   @override
@@ -493,6 +840,10 @@ class _AddVoiceDialogState extends ConsumerState<_AddVoiceDialog> {
   @override
   Widget build(BuildContext context) {
     final dict = ref.read(stringsProvider);
+    final collections = ref.watch(voiceLibraryProvider).collections;
+    final collectionValue = collections.any((c) => c.id == _collectionValue)
+        ? _collectionValue
+        : '';
     final path = _selectedPath;
     return AlertDialog(
       title: Text(dict['voices.addTitle'] ?? 'Add voice'),
@@ -513,6 +864,39 @@ class _AddVoiceDialogState extends ConsumerState<_AddVoiceDialog> {
                 controller: _languageCtrl,
                 decoration: _dec(dict['voices.langLabel'] ?? 'Language (optional)',
                     helper: dict['voices.langHelper'] ?? 'e.g. zh / en / ja'),
+              ),
+              const SizedBox(height: 12),
+              InputDecorator(
+                decoration: InputDecoration(
+                  labelText: dict['collection.label'] ?? 'Collection',
+                  border: const OutlineInputBorder(),
+                  isDense: true,
+                ),
+                child: DropdownButtonHideUnderline(
+                  child: DropdownButton<String>(
+                    value: collectionValue,
+                    isExpanded: true,
+                    isDense: true,
+                    items: [
+                      DropdownMenuItem(
+                        value: '',
+                        child: Text(dict['collection.none'] ?? 'Unfiled'),
+                      ),
+                      for (final c in collections)
+                        DropdownMenuItem(
+                          value: c.id,
+                          child: Text(
+                            c.name.isEmpty
+                                ? (dict['collection.unnamed'] ?? 'Collection')
+                                : c.name,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                    ],
+                    onChanged: (v) =>
+                        setState(() => _collectionValue = v ?? ''),
+                  ),
+                ),
               ),
               const SizedBox(height: 12),
               Row(
@@ -590,6 +974,8 @@ class _AddVoiceDialogState extends ConsumerState<_AddVoiceDialog> {
                 language: _languageCtrl.text.trim().isEmpty
                     ? null
                     : _languageCtrl.text.trim(),
+                collectionId:
+                    collectionValue.isEmpty ? null : collectionValue,
               ),
             );
           },

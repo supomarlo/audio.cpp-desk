@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../models/model_spec.dart';
 import '../../../models/voice_entry.dart';
+import '../../../providers/library_providers.dart';
 
 /// 工作台文件选择器允许的音频格式（与 audio2wav 实际支持一致）。
 const List<String> kWorkbenchAudioExtensions = [
@@ -138,7 +140,7 @@ class WorkbenchUnadaptedHint extends StatelessWidget {
   }
 }
 
-class WorkbenchVoiceField extends StatelessWidget {
+class WorkbenchVoiceField extends ConsumerWidget {
   const WorkbenchVoiceField({
     super.key,
     required this.label,
@@ -154,8 +156,21 @@ class WorkbenchVoiceField extends StatelessWidget {
   final List<VoiceEntry> voices;
   final ValueChanged<String> onChanged;
 
+  /// 属于集合的音色显示为「集合名 · 音色名」；集合不存在或名称为空时只显示音色名。
+  static String _displayName(VoiceEntry voice, Map<String, String> names) {
+    final cid = voice.collectionId;
+    final collection = cid == null ? null : names[cid];
+    return collection == null ? voice.name : '$collection · ${voice.name}';
+  }
+
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final collections =
+        ref.watch(voiceLibraryProvider.select((s) => s.collections));
+    final names = <String, String>{
+      for (final c in collections)
+        if (c.name.trim().isNotEmpty) c.id: c.name.trim(),
+    };
     final ids = [for (final v in voices) v.id];
     final value = ids.contains(selectedId) ? 'local:$selectedId' : '';
     return WorkbenchDropdown(
@@ -166,7 +181,10 @@ class WorkbenchVoiceField extends StatelessWidget {
         for (final v in voices)
           DropdownMenuItem(
             value: 'local:${v.id}',
-            child: Text(v.name, overflow: TextOverflow.ellipsis),
+            child: Text(
+              _displayName(v, names),
+              overflow: TextOverflow.ellipsis,
+            ),
           ),
       ],
       onChanged: (v) {

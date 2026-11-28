@@ -19,7 +19,7 @@ class GenericVcWorkbench extends StatelessWidget {
   final Map<String, String> dict;
   final List<VoiceEntry> voices;
   final VoidCallback onPickAudio;
-  final VoidCallback onSubmit;
+  final VoidCallback? onSubmit;
 
   void _onVoiceChanged(String id) {
     VoiceEntry? selected;

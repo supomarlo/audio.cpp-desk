@@ -16,6 +16,7 @@ import 'features/home_shell.dart';
 import 'localization/strings.dart';
 import 'providers/app_providers.dart';
 import 'providers/generation_providers.dart';
+import 'providers/player_providers.dart';
 import 'providers/server_providers.dart';
 
 const _uiFontFamily = 'Microsoft YaHei UI';
@@ -84,6 +85,16 @@ class _AudioCppDeskAppState extends ConsumerState<AudioCppDeskApp> {
     // 关闭软件时主动停止服务端（含本 App 启动的子进程与被接管的实例），用户无需关心服务端。
     _lifecycle = AppLifecycleListener(
       onExitRequested: () async {
+        // 音量只在退出时落盘；运行时临时超过 100% 的音量按 100% 保存。
+        try {
+          final player = ref.read(audioPlayerProvider);
+          final v = player.volume.clamp(0.0, 1.0).toDouble();
+          if ((v - ref.read(appConfigProvider).playerVolume).abs() > 0.0001) {
+            await ref
+                .read(appConfigProvider.notifier)
+                .update((c) => c.playerVolume = v);
+          }
+        } catch (_) {}
         // 先中止任务队列（清队列 + 把未完成记录标为中断 + 置中止锁），
         // 再停服务端；否则队列会在服务端停止后继续提交，把它们逐个标为失败。
         try {

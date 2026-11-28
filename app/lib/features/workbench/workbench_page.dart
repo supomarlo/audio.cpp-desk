@@ -4,7 +4,14 @@ import 'dart:io';
 
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show Clipboard, ClipboardData;
+import 'package:flutter/services.dart'
+    show
+        Clipboard,
+        ClipboardData,
+        KeyDownEvent,
+        KeyEvent,
+        KeyRepeatEvent,
+        LogicalKeyboardKey;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 import 'package:url_launcher/url_launcher.dart';
@@ -12,6 +19,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../models/model_catalog_entry.dart';
 import '../../models/model_spec.dart';
 import '../../models/session.dart';
+import '../../core/player_volume.dart';
 import '../../providers/app_providers.dart';
 import '../../providers/catalog_providers.dart';
 import '../../providers/generation_providers.dart';
@@ -42,6 +50,9 @@ class WorkbenchPage extends ConsumerStatefulWidget {
 
 class _WorkbenchPageState extends ConsumerState<WorkbenchPage> {
   String? _selectedPackageId;
+
+  /// 缺失模型状态：点击记录时模型未安装或已被删除。
+  _MissingModel? _missingModel;
   String _selectedTask = '';
   String? _selectedRecordId;
   final GlobalKey _selectorKey = GlobalKey();
@@ -65,6 +76,11 @@ class _WorkbenchPageState extends ConsumerState<WorkbenchPage> {
   static const double _minControlWidth = 520;
   bool _queueBusy = false;
   int _queueRetries = 0;
+
+  /// 任务区列表的滚动控制器；新增任务时自动滚到最后一条。
+  final ScrollController _tasksScrollCtrl = ScrollController();
+  int _lastTaskCount = 0;
+  String _lastTaskSessionId = '';
   String? _notice;
   bool _noticeAutoHide = false;
   Timer? _noticeTimer;
@@ -72,7 +88,12 @@ class _WorkbenchPageState extends ConsumerState<WorkbenchPage> {
   Timer? _copyTimer;
   final TextEditingController _nameCtrl = TextEditingController();
   late final FocusNode _nameFocus;
+
+  /// 工作台播放器快捷键的焦点节点；只有它获得焦点时快捷键才生效。
+  late final FocusNode _shortcutFocus;
+  FocusNode? _lastPrimaryFocus;
   String _currentSessionId = '';
+  bool _hadPlayer = false;
   Timer? _genTicker;
   DateTime? _genStart;
   Duration _genElapsed = Duration.zero;
@@ -129,12 +150,18 @@ class _WorkbenchPageState extends ConsumerState<WorkbenchPage> {
         ref.read(currentSessionProvider).rename(_nameCtrl.text.trim());
       }
     });
+    _shortcutFocus = FocusNode(debugLabel: 'workbench-player-shortcuts');
+    _lastPrimaryFocus = FocusManager.instance.primaryFocus;
+    FocusManager.instance.addListener(_onPrimaryFocusChanged);
   }
 
   @override
   void dispose() {
     _nameCtrl.dispose();
     _nameFocus.dispose();
+    FocusManager.instance.removeListener(_onPrimaryFocusChanged);
+    _shortcutFocus.dispose();
+    _tasksScrollCtrl.dispose();
     for (final c in _modelCtrls.values) {
       c.dispose();
     }
@@ -152,6 +179,131 @@ class _WorkbenchPageState extends ConsumerState<WorkbenchPage> {
       if (box == null || !box.hasSize) return;
       if ((box.size.height - _selectorHeight).abs() < 1) return;
       setState(() => _selectorHeight = box.size.height);
+    });
+  }
+
+  /// 当前焦点是否在文本输入框内（含弹窗里的输入框）。
+  bool _isTextInputFocused() =>
+      _isTextInputFocusNode(FocusManager.instance.primaryFocus);
+
+  bool _isTextInputFocusNode(FocusNode? node) {
+    final ctx = node?.context;
+    if (ctx == null) return false;
+    if (ctx.widget is EditableText) return true;
+    return ctx.findAncestorWidgetOfExactType<EditableText>() != null;
+  }
+
+  /// 快捷键只在“工作台页 + 播放器可见 + 没有对话框 + 无文本焦点”时生效。
+  bool _playerShortcutsActive() {
+    if (ref.read(homeTabProvider) != 0) return false;
+    if (ref.read(audioPlayerProvider).currentPath == null) return false;
+    final route = ModalRoute.of(context);
+    if (route != null && !route.isCurrent) return false;
+    return !_isTextInputFocused();
+  }
+
+  void _togglePlayerShortcut() {
+    if (!_playerShortcutsActive()) return;
+    unawaited(ref.read(audioPlayerProvider).toggle());
+  }
+
+  void _seekPlayerShortcut(int seconds) {
+    if (!_playerShortcutsActive()) return;
+    final player = ref.read(audioPlayerProvider);
+    if (player.duration <= Duration.zero) return;
+    var target = player.position + Duration(seconds: seconds);
+    if (target < Duration.zero) target = Duration.zero;
+    if (target > player.duration) target = player.duration;
+    unawaited(player.seek(target));
+  }
+
+  /// 工作台播放器快捷键的按键处理。
+  ///
+  /// 只在工作台页、播放器可见、无对话框、无文本输入焦点时生效；
+  /// 其它情况返回 ignored，交还给输入框/界面处理。
+  KeyEventResult _handlePlayerShortcutKey(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    if (!_playerShortcutsActive()) return KeyEventResult.ignored;
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.space) {
+      if (event is KeyRepeatEvent) return KeyEventResult.handled;
+      _togglePlayerShortcut();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.escape) {
+      if (event is KeyRepeatEvent) return KeyEventResult.handled;
+      _stopPlayerShortcut();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowUp) {
+      _changeVolumeShortcut(0.05);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowDown) {
+      _changeVolumeShortcut(-0.05);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowLeft) {
+      _seekPlayerShortcut(-5);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowRight) {
+      _seekPlayerShortcut(5);
+      return KeyEventResult.handled;
+    }
+    // 其它按键不拦截。
+    return KeyEventResult.ignored;
+  }
+
+  void _changeVolumeShortcut(double delta) {
+    if (!_playerShortcutsActive()) return;
+    final player = ref.read(audioPlayerProvider);
+    player.setVolume(steppedVolume(player.volume, delta));
+  }
+
+  /// 停止播放并关闭底部播放器，等同于点播放器栏的 X。
+  void _stopPlayerShortcut() {
+    if (!_playerShortcutsActive()) return;
+    unawaited(ref.read(audioPlayerProvider).stop());
+  }
+
+  /// 文本输入框失焦后（焦点变为空或转到非文本控件）把快捷键焦点收回来。
+  ///
+  /// 只在工作台页、播放器可见时执行；如果新焦点是另一个输入框或弹窗，
+  /// 则保持不动。这样退出编辑状态后快捷键可以继续使用。
+  void _onPrimaryFocusChanged() {
+    final primary = FocusManager.instance.primaryFocus;
+    final previous = _lastPrimaryFocus;
+    _lastPrimaryFocus = primary;
+    if (!mounted) return;
+    if (primary == null) {
+      _restoreShortcutFocus();
+      return;
+    }
+    if (_isTextInputFocusNode(primary)) return;
+    if (_isTextInputFocusNode(previous)) _restoreShortcutFocus();
+  }
+
+  void _restoreShortcutFocus() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (_isTextInputFocused()) return;
+      if (!_playerShortcutsActive()) return;
+      _shortcutFocus.requestFocus();
+    });
+  }
+
+  /// 回到工作台时让快捷键重新获得焦点；正在输入时不抢焦点。
+  void _requestShortcutFocusIfIdle() {
+    if (!mounted) return;
+    if (ref.read(homeTabProvider) != 0) return;
+    if (ref.read(audioPlayerProvider).currentPath == null) return;
+    if (_isTextInputFocused()) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _isTextInputFocused()) return;
+      _shortcutFocus.requestFocus();
     });
   }
 
@@ -280,6 +432,16 @@ class _WorkbenchPageState extends ConsumerState<WorkbenchPage> {
       _queueBusy = busy;
       _queueRetries = next.retryCount;
     });
+    // 回到工作台时恢复播放器快捷键焦点；只在播放器可见时生效。
+    ref.listen<int>(homeTabProvider, (_, next) {
+      if (next == 0) _requestShortcutFocusIfIdle();
+    });
+    // 播放器从隐藏变为可见时，也把焦点交给快捷键（不抢文本输入焦点）。
+    ref.listen(audioPlayerProvider, (_, next) {
+      final visible = next.currentPath != null;
+      if (visible && !_hadPlayer) _requestShortcutFocusIfIdle();
+      _hadPlayer = visible;
+    });
     final dict = ref.watch(stringsProvider);
     final lib = ref.watch(modelLibraryProvider);
     final specs = ref.watch(specsProvider).value ?? const <ModelSpec>[];
@@ -287,52 +449,99 @@ class _WorkbenchPageState extends ConsumerState<WorkbenchPage> {
     final workModels = _workModelsSorted(lib.entries, specByFamily);
     final textTheme = Theme.of(context).textTheme;
 
-    ModelCatalogEntry? current;
-    if (_selectedPackageId != null) {
-      for (final e in workModels) {
-        if (e.packageId == _selectedPackageId) {
-          current = e;
-          break;
-        }
-      }
+    final session = ref.watch(currentSessionProvider).session;
+    if (session.id != _currentSessionId) {
+      _currentSessionId = session.id;
+      _nameCtrl.text = session.name;
+      // 切换会话：清除生成用时、结果与缺失模型状态，避免残留。
+      // 有任务在跑时保留计时器。
+      if (!ref.read(generationQueueProvider).busy) _clearGenStatus();
+      _selectedRecordId = null;
+      _missingModel = null;
     }
-    // 回退：上次使用的模型；若它已被删除/未安装（未命中）则忽略，继续回退到首个。
-    if (current == null) {
-      final last = ref.read(appConfigProvider).lastUsedPackageId;
-      if (last.isNotEmpty) {
+
+    // 缺失模型：记录仍存在则保留；模型已重新可用或记录已删除则自动退出。
+    if (_missingModel != null) {
+      final unavailable = _missingModel!;
+      final stillThere =
+          session.records.any((r) => r.id == unavailable.recordId);
+      if (!stillThere) {
+        _missingModel = null;
+      } else {
         for (final e in workModels) {
-          if (e.packageId == last) {
-            current = e;
+          if (e.packageId == unavailable.packageId) {
+            _selectedPackageId = e.packageId;
+            _missingModel = null;
+            // 模型下载完成：下一帧重新回填该记录，避免控制台停留在默认值。
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (!mounted) return;
+              for (final r
+                  in ref.read(currentSessionProvider).session.records) {
+                if (r.id == unavailable.recordId) {
+                  unawaited(_applyRecord(ref.read(stringsProvider), r));
+                  break;
+                }
+              }
+            });
             break;
           }
         }
       }
     }
-    if (current == null && workModels.isNotEmpty) {
-      current = workModels.first;
+
+    final missing = _missingModel;
+    ModelCatalogEntry? current;
+    if (missing != null) {
+      // 合成条目：让通用控制台可以渲染，但不进入可用模型列表。
+      current = ModelCatalogEntry(
+        packageId: missing.packageId,
+        family: missing.family,
+        displayName: missing.displayName,
+        category: '',
+        installed: false,
+        addedAt: DateTime.fromMillisecondsSinceEpoch(0),
+      );
+    } else {
+      if (_selectedPackageId != null) {
+        for (final e in workModels) {
+          if (e.packageId == _selectedPackageId) {
+            current = e;
+            break;
+          }
+        }
+      }
+      // 回退：上次使用的模型；若它已被删除/未安装（未命中）则忽略，继续回退到首个。
+      if (current == null) {
+        final last = ref.read(appConfigProvider).lastUsedPackageId;
+        if (last.isNotEmpty) {
+          for (final e in workModels) {
+            if (e.packageId == last) {
+              current = e;
+              break;
+            }
+          }
+        }
+      }
+      if (current == null && workModels.isNotEmpty) {
+        current = workModels.first;
+      }
     }
     _selectedPackageId = current?.packageId;
-    final tasks = current == null
-        ? const <String>[]
-        : workbenchTasksOf(
-            specByFamily[current.family]?.tasks ?? const <String>[]);
-    if (!tasks.contains(_selectedTask)) {
+    final tasks = missing != null
+        ? <String>[missing.task]
+        : (current == null
+            ? const <String>[]
+            : workbenchTasksOf(
+                specByFamily[current.family]?.tasks ?? const <String>[]));
+    if (missing != null) {
+      _selectedTask = missing.task;
+    } else if (!tasks.contains(_selectedTask)) {
       _selectedTask = tasks.isNotEmpty ? tasks.first : '';
     }
     final task = _selectedTask;
     final languages = current == null
         ? const <String>[]
         : (specByFamily[current.family]?.languages ?? const <String>[]);
-
-    final session = ref.watch(currentSessionProvider).session;
-    if (session.id != _currentSessionId) {
-      _currentSessionId = session.id;
-      _nameCtrl.text = session.name;
-      // 切换会话：清除生成用时与结果，避免残留上一个会话的信息。
-      // 有任务在跑时保留计时器。
-      if (!ref.read(generationQueueProvider).busy) _clearGenStatus();
-      _selectedRecordId = null;
-    }
     GenerationRecord? selectedRecord;
     if (_selectedRecordId != null) {
       for (final r in session.records) {
@@ -343,9 +552,13 @@ class _WorkbenchPageState extends ConsumerState<WorkbenchPage> {
       }
     }
 
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        // 控制区保留最小宽度；会话面板宽度受可用宽度约束，避免挤压/越界。
+    return Focus(
+      focusNode: _shortcutFocus,
+      autofocus: true,
+      onKeyEvent: _handlePlayerShortcutKey,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          // 控制区保留最小宽度；会话面板宽度受可用宽度约束，避免挤压/越界。
         final avail = constraints.maxWidth.isFinite
             ? constraints.maxWidth - _resizerWidth - _minControlWidth
             : 900.0;
@@ -385,7 +598,7 @@ class _WorkbenchPageState extends ConsumerState<WorkbenchPage> {
                                     ],
                                   ),
                                 )
-                              : workModels.isEmpty
+                              : (workModels.isEmpty && missing == null)
                                   ? Center(
                                       child: Text(
                                           dict['workbench.noModels'] ??
@@ -400,6 +613,7 @@ class _WorkbenchPageState extends ConsumerState<WorkbenchPage> {
                                         languages,
                                         selectedRecord,
                                         body.maxHeight,
+                                        missing: missing != null,
                                       ),
                                     ),
                         ),
@@ -438,7 +652,8 @@ class _WorkbenchPageState extends ConsumerState<WorkbenchPage> {
             SizedBox(width: panelW, child: _sessionPanel(dict)),
           ],
         );
-      },
+          },
+        ),
     );
   }
 
@@ -634,43 +849,67 @@ class _WorkbenchPageState extends ConsumerState<WorkbenchPage> {
         .reversed
         .toList();
     final showTasks = tasks.isNotEmpty || queue.busy;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (showTasks) ...[
-          _panelHeader(
-            dict['session.tasks'] ?? 'Tasks',
-            trailing: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (tasks.isNotEmpty)
-                  IconButton(
-                    icon: const Icon(Icons.clear_all),
-                    tooltip: dict['task.clear'] ?? 'Clear',
-                    onPressed: () => _clearTasks(tasks),
-                  ),
-                _queueButton(dict, queue),
-              ],
-            ),
-          ),
-          for (final r in tasks) _taskTile(dict, r),
-        ],
-        _panelHeader(dict['session.records'] ?? 'Session records'),
-        Expanded(
-          child: done.isEmpty
-              ? Center(
-                  child: Text(
-                    dict['session.empty'] ?? 'No records yet',
-                    style: const TextStyle(color: Colors.grey),
-                  ),
-                )
-              : ListView.builder(
-                  itemCount: done.length,
-                  itemBuilder: (c, i) => _recordTile(dict, done[i]),
+    // 新增任务时把列表滚到底部；切换会话时只重置计数，不改变滚动位置。
+    if (session.id != _lastTaskSessionId) {
+      _lastTaskSessionId = session.id;
+      _lastTaskCount = tasks.length;
+    } else {
+      if (tasks.length > _lastTaskCount) _scrollTasksToBottom();
+      _lastTaskCount = tasks.length;
+    }
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        // 任务区最多占面板高度的 45%，超出后单独滚动，避免把会话记录挤出可视区。
+        final maxTaskHeight = constraints.hasBoundedHeight
+            ? (constraints.maxHeight * 0.45).clamp(120.0, 360.0)
+            : 240.0;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (showTasks) ...[
+              _panelHeader(
+                dict['session.tasks'] ?? 'Tasks',
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (tasks.isNotEmpty)
+                      IconButton(
+                        icon: const Icon(Icons.clear_all),
+                        tooltip: dict['task.clear'] ?? 'Clear',
+                        onPressed: () => _clearTasks(tasks),
+                      ),
+                    _queueButton(dict, queue),
+                  ],
                 ),
-        ),
-        const ServerStatusBar(),
-      ],
+              ),
+              ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: maxTaskHeight),
+                child: ListView.builder(
+                  controller: _tasksScrollCtrl,
+                  shrinkWrap: true,
+                  itemCount: tasks.length,
+                  itemBuilder: (c, i) => _taskTile(dict, tasks[i]),
+                ),
+              ),
+            ],
+            _panelHeader(dict['session.records'] ?? 'Session records'),
+            Expanded(
+              child: done.isEmpty
+                  ? Center(
+                      child: Text(
+                        dict['session.empty'] ?? 'No records yet',
+                        style: const TextStyle(color: Colors.grey),
+                      ),
+                    )
+                  : ListView.builder(
+                      itemCount: done.length,
+                      itemBuilder: (c, i) => _recordTile(dict, done[i]),
+                    ),
+            ),
+            const ServerStatusBar(),
+          ],
+        );
+      },
     );
   }
 
@@ -710,6 +949,20 @@ class _WorkbenchPageState extends ConsumerState<WorkbenchPage> {
       queue.cancelQueued(r.id);
       ctrl.deleteRecord(r.id);
     }
+  }
+
+  /// 新增任务后把任务列表滚到最后一条，避免用户误以为没添加上。
+  void _scrollTasksToBottom() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_tasksScrollCtrl.hasClients) return;
+      final max = _tasksScrollCtrl.position.maxScrollExtent;
+      if (max <= 0) return;
+      _tasksScrollCtrl.animateTo(
+        max,
+        duration: const Duration(milliseconds: 200),
+        curve: Curves.easeOut,
+      );
+    });
   }
 
   /// 会话面板可拖动分隔条（调整宽度并在结束时持久化）。
@@ -801,8 +1054,12 @@ class _WorkbenchPageState extends ConsumerState<WorkbenchPage> {
   }
 
   /// 把一条记录的生成参数回填到工作台。
-  /// 模型选择回退：优先记录里的具体模型；不在则按大类(tts/asr)取默认排序首个。
-  void _applyRecord(Map<String, String> dict, GenerationRecord r) {
+  ///
+  /// 记录里的模型未安装/已删除时不再回退到同任务的其他模型：
+  /// 可跳转模型库下载，或以“缺失模型”占位并禁用提交。
+  Future<void> _applyRecord(Map<String, String> dict, GenerationRecord r) async {
+    // 切换记录时，临时超过 100% 的音量回到 100%。
+    unawaited(ref.read(audioPlayerProvider).clampVolumeToMax());
     final specs = ref.read(specsProvider).value ?? const <ModelSpec>[];
     final specByFamily = {for (final s in specs) s.family: s};
     final workModels =
@@ -814,30 +1071,59 @@ class _WorkbenchPageState extends ConsumerState<WorkbenchPage> {
         break;
       }
     }
+
     if (target == null) {
-      for (final e in workModels) {
-        final tasks = specByFamily[e.family]?.tasks ?? const <String>[];
-        if (workbenchTasksOf(tasks).contains(r.type)) {
-          target = e;
+      var displayName = r.family.isEmpty ? r.packageId : r.family;
+      for (final e in ref.read(modelLibraryProvider).entries) {
+        if (e.packageId == r.packageId) {
+          displayName = e.displayName;
           break;
         }
       }
-    }
-    final store = ref.read(sessionStoreProvider);
-    String? audioAbs;
-    for (final o in r.outputs) {
-      if (o.kind == 'audio') {
-        audioAbs = p.join(store.baseDir.path, o.path);
-        break;
+      final action = await showDialog<String>(
+        context: context,
+        barrierDismissible: false,
+        builder: (ctx) => AlertDialog(
+          title: Text(
+              dict['workbench.modelMissingTitle'] ?? 'Model not available'),
+          content: Text(
+            (dict['workbench.modelMissingBody'] ??
+                    'This record uses "{name}", which is not installed or was removed.')
+                .replaceAll('{name}', displayName),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, 'cancel'),
+              child: Text(dict['common.cancel'] ?? 'Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, 'download'),
+              child: Text(dict['workbench.downloadModel'] ?? 'Download model'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted) return;
+      if (action == 'download') {
+        _enterMissingModel(r, displayName);
+        ref.read(modelsSearchQueryProvider.notifier).state =
+            r.packageId.isNotEmpty ? r.packageId : r.family;
+        ref.read(homeTabProvider.notifier).state = 3;
+        return;
       }
+      _enterMissingModel(r, displayName);
+      _loadRecordAudio(r);
+      return;
     }
+
+    _missingModel = null;
     final busy = ref.read(generationQueueProvider).busy;
     final spec = specByFamily[r.family];
     final reg = WorkbenchRegistry.registrationFor(r.family, r.type);
-    final genericCtrl = (reg == null && target != null && spec != null)
+    final genericCtrl = (reg == null && spec != null)
         ? _genericController(target.packageId, r.type, spec)
         : null;
-    final modelCtrl = (reg != null && target != null && spec != null)
+    final modelCtrl = (reg != null && spec != null)
         ? _modelController(target.packageId, r.type, reg, spec)
         : null;
     setState(() {
@@ -846,22 +1132,55 @@ class _WorkbenchPageState extends ConsumerState<WorkbenchPage> {
       _notice = null;
       _selectedRecordId = r.id;
       _selectedTask = r.type;
-      if (target != null) _selectedPackageId = target.packageId;
+      _selectedPackageId = target!.packageId;
       if (modelCtrl != null) {
         modelCtrl.restore(r);
       } else {
         genericCtrl?.restore(r);
       }
     });
-    if (target == null) {
-      _toast(dict['workbench.modelMissing'] ?? 'Model not available');
+    _loadRecordAudio(r);
+  }
+
+  /// 进入“缺失模型”状态：选中记录、回填通用控制台，并禁用提交。
+  void _enterMissingModel(GenerationRecord r, String displayName) {
+    final spec = _specFor(r.family);
+    if (spec != null) {
+      _genericController(r.packageId, r.type, spec).restore(r);
     }
-    if (audioAbs != null) {
-      final player = ref.read(audioPlayerProvider);
-      final current = player.currentPath;
-      if (current == null || !p.equals(current, audioAbs)) {
-        player.load(audioAbs, title: _recordTitle(r));
+    final busy = ref.read(generationQueueProvider).busy;
+    setState(() {
+      if (!busy) _clearGenStatus();
+      _noticeTimer?.cancel();
+      _notice = null;
+      _missingModel = _MissingModel(
+        recordId: r.id,
+        packageId: r.packageId,
+        family: r.family,
+        task: r.type,
+        displayName: displayName,
+      );
+      _selectedRecordId = r.id;
+      _selectedTask = r.type;
+      _selectedPackageId = r.packageId;
+    });
+  }
+
+  /// 载入记录里的音频结果（不自动播放）。
+  void _loadRecordAudio(GenerationRecord r) {
+    final store = ref.read(sessionStoreProvider);
+    String? audioAbs;
+    for (final o in r.outputs) {
+      if (o.kind == 'audio') {
+        audioAbs = p.join(store.baseDir.path, o.path);
+        break;
       }
+    }
+    if (audioAbs == null) return;
+    final player = ref.read(audioPlayerProvider);
+    final current = player.currentPath;
+    if (current == null || !p.equals(current, audioAbs)) {
+      player.load(audioAbs, title: _recordTitle(r));
     }
   }
 
@@ -1097,8 +1416,9 @@ class _WorkbenchPageState extends ConsumerState<WorkbenchPage> {
     String task,
     List<String> languages,
     GenerationRecord? selectedRecord,
-    double availableHeight,
-  ) {
+    double availableHeight, {
+    bool missing = false,
+  }) {
     _scheduleSelectorMeasure();
     final spec = _specFor(entry.family);
     final specByFamily = {
@@ -1107,8 +1427,12 @@ class _WorkbenchPageState extends ConsumerState<WorkbenchPage> {
     };
     final models =
         _workModelsSorted(ref.read(modelLibraryProvider).entries, specByFamily);
-    final tasks = workbenchTasksOf(spec?.tasks ?? const <String>[]);
-    final reg = WorkbenchRegistry.registrationFor(entry.family, task);
+    final tasks = missing
+        ? <String>[task]
+        : workbenchTasksOf(spec?.tasks ?? const <String>[]);
+    final reg = missing
+        ? null
+        : WorkbenchRegistry.registrationFor(entry.family, task);
     final modelCtrl = (reg == null || spec == null)
         ? null
         : _modelController(entry.packageId, task, reg, spec);
@@ -1144,8 +1468,23 @@ class _WorkbenchPageState extends ConsumerState<WorkbenchPage> {
                           child: WorkbenchDropdown(
                             label: dict['workbench.model'] ?? 'Model',
                             value: entry.packageId,
-                            items: _modelMenuItems(models, specByFamily, dict),
+                            items: [
+                              if (missing)
+                                DropdownMenuItem(
+                                  value: entry.packageId,
+                                  child: Text(
+                                    '${dict['workbench.missingModelLabel'] ?? 'Missing model'}: ${entry.displayName}',
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ..._modelMenuItems(models, specByFamily, dict),
+                            ],
                             onChanged: (v) {
+                              if (v == null) return;
+                              if (_missingModel != null &&
+                                  v == _missingModel!.packageId) {
+                                return;
+                              }
                               _rememberModel(v);
                               _noticeTimer?.cancel();
                               final busy =
@@ -1153,6 +1492,7 @@ class _WorkbenchPageState extends ConsumerState<WorkbenchPage> {
                               setState(() {
                                 if (!busy) _clearGenStatus();
                                 _selectedPackageId = v;
+                                _missingModel = null;
                                 _notice = null;
                               });
                             },
@@ -1192,7 +1532,7 @@ class _WorkbenchPageState extends ConsumerState<WorkbenchPage> {
                       spec: spec,
                       dict: dict,
                       voices: voices,
-                      onSubmit: () => _enqueueModel(entry, task, ctrl),
+                      onSubmit: missing ? null : () => _enqueueModel(entry, task, ctrl),
                     )
                   else if (task == 'asr')
                     GenericAsrWorkbench(
@@ -1201,7 +1541,7 @@ class _WorkbenchPageState extends ConsumerState<WorkbenchPage> {
                       dict: dict,
                       selectedRecord: recordForEntry,
                       onPickAudio: () => _pickGenericAudio(ctrl),
-                      onSubmit: () => _enqueueModel(entry, task, ctrl),
+                      onSubmit: missing ? null : () => _enqueueModel(entry, task, ctrl),
                     )
                   else if (task == 'vc')
                     GenericVcWorkbench(
@@ -1209,12 +1549,21 @@ class _WorkbenchPageState extends ConsumerState<WorkbenchPage> {
                       dict: dict,
                       voices: voices,
                       onPickAudio: () => _pickGenericAudio(ctrl),
-                      onSubmit: () => _enqueueModel(entry, task, ctrl),
+                      onSubmit: missing ? null : () => _enqueueModel(entry, task, ctrl),
                     )
                   else
                     Text(dict['workbench.noSpec'] ??
                         'Model specification is unavailable.'),
-                  if (reg == null) ...[
+                  if (missing) ...[
+                    const SizedBox(height: 16),
+                    Text(
+                      dict['workbench.missingModelHint'] ??
+                          'This model is unavailable, so the task cannot be submitted. Download it or choose an installed model.',
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            color: Theme.of(context).colorScheme.error,
+                          ),
+                    ),
+                  ] else if (reg == null) ...[
                     const SizedBox(height: 16),
                     WorkbenchUnadaptedHint(
                       message: dict['workbench.unadaptedNotice'] ??
@@ -1324,15 +1673,24 @@ class _WorkbenchPageState extends ConsumerState<WorkbenchPage> {
     ModelSpec spec,
   ) {
     final key = '$packageId|$task';
-    return _modelCtrls.putIfAbsent(key, () {
-      final controller = reg.controller(packageId, spec);
-      final saved = ref.read(appConfigProvider).modelParams[spec.family];
-      if (saved != null && saved.isNotEmpty) {
-        controller.setAdvancedValues(Map<String, String>.from(saved));
-      }
-      controller.onAdvancedSaved = () => _saveAdvanced(spec.family, controller);
-      return controller;
-    });
+    final existing = _modelCtrls[key];
+    if (existing != null && existing is! GenericWorkbenchController) {
+      return existing;
+    }
+    // 缺失模型占位阶段可能缓存了通用控制器；切换到专属控制台前丢弃它，
+    // 否则 reg.builder 会按专属控制器类型强转而抛异常（整块工作台变灰）。
+    if (existing != null) {
+      _modelCtrls.remove(key);
+      WidgetsBinding.instance.addPostFrameCallback((_) => existing.dispose());
+    }
+    final controller = reg.controller(packageId, spec);
+    final saved = ref.read(appConfigProvider).modelParams[spec.family];
+    if (saved != null && saved.isNotEmpty) {
+      controller.setAdvancedValues(Map<String, String>.from(saved));
+    }
+    controller.onAdvancedSaved = () => _saveAdvanced(spec.family, controller);
+    _modelCtrls[key] = controller;
+    return controller;
   }
 
   GenericWorkbenchController _genericController(
@@ -1343,6 +1701,10 @@ class _WorkbenchPageState extends ConsumerState<WorkbenchPage> {
     final key = '$packageId|$task';
     final existing = _modelCtrls[key];
     if (existing is GenericWorkbenchController) return existing;
+    if (existing != null) {
+      _modelCtrls.remove(key);
+      WidgetsBinding.instance.addPostFrameCallback((_) => existing.dispose());
+    }
     final controller = GenericWorkbenchController(packageId, spec, task);
     _modelCtrls[key] = controller;
     return controller;
@@ -1427,4 +1789,21 @@ class _WorkbenchPageState extends ConsumerState<WorkbenchPage> {
         .read(generationQueueProvider)
         .enqueue(sessionCtrl.session.id, record.id);
   }
+}
+
+/// 记录回放时模型不可用的占位状态。
+class _MissingModel {
+  _MissingModel({
+    required this.recordId,
+    required this.packageId,
+    required this.family,
+    required this.task,
+    required this.displayName,
+  });
+
+  final String recordId;
+  final String packageId;
+  final String family;
+  final String task;
+  final String displayName;
 }

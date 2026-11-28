@@ -2,7 +2,9 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:audio_cpp_desk/core/app_paths.dart';
+import 'package:audio_cpp_desk/core/voice_collection_store.dart';
 import 'package:audio_cpp_desk/core/voice_library_store.dart';
+import 'package:audio_cpp_desk/models/voice_collection.dart';
 import 'package:audio_cpp_desk/models/voice_entry.dart';
 import 'package:audio_cpp_desk/providers/library_providers.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -127,6 +129,7 @@ void main() {
 
     final loaded = store.load();
     expect(loaded.first.audioPath, audio.path);
+    expect(loaded.first.collectionId, isNull);
 
     final raw = jsonDecode(
             File(p.join(paths.dataDir.path, 'voice_library.json'))
@@ -161,5 +164,66 @@ void main() {
     expect(controller.containsRef('spec', 'CosyVoice-300M'), isTrue);
     await tester.runAsync(() => controller.remove('vspec'));
     expect(controller.state.voices, isEmpty);
+  });
+
+  test('VoiceEntry 序列化往返保留 collection_id', () {
+    final entry = VoiceEntry(
+      id: 'v1',
+      name: '音色',
+      type: 'file',
+      collectionId: 'c1',
+      createdAt: DateTime.fromMillisecondsSinceEpoch(1700000000000),
+    );
+    final restored =
+        VoiceEntry.fromJson(Map<String, dynamic>.from(entry.toJson()));
+    expect(restored.collectionId, 'c1');
+  });
+
+  test('VoiceCollectionStore 以版本 1 往返集合元数据', () {
+    final collectionStore = VoiceCollectionStore(paths);
+    collectionStore.save([
+      VoiceCollection(
+        id: 'c1',
+        name: '项目 A',
+        note: '备注',
+        createdAtMs: 1,
+        updatedAtMs: 2,
+      ),
+    ]);
+    final loaded = collectionStore.load();
+    expect(loaded.length, 1);
+    expect(loaded.first.id, 'c1');
+    expect(loaded.first.name, '项目 A');
+    expect(loaded.first.note, '备注');
+  });
+
+  testWidgets('音色集合：创建、归属、重命名、删除后可重新加载', (tester) async {
+    final controller = VoiceLibraryController(paths: paths);
+    final c = controller.createCollection('项目 A');
+    expect(controller.state.collections.single.name, '项目 A');
+
+    await tester.runAsync(() => controller.add(VoiceEntry(
+          id: 'v1',
+          name: '音色 1',
+          type: 'file',
+          collectionId: c.id,
+          createdAt: DateTime.now(),
+        )));
+    expect(controller.state.voices.single.collectionId, c.id);
+
+    await tester.runAsync(() => controller.renameCollection(c.id, '项目 B'));
+    expect(controller.state.collections.single.name, '项目 B');
+
+    final reloaded = VoiceLibraryController(paths: paths);
+    expect(reloaded.state.collections.single.name, '项目 B');
+    expect(reloaded.state.voices.single.collectionId, c.id);
+
+    await tester.runAsync(() => controller.deleteCollection(c.id));
+    expect(controller.state.collections, isEmpty);
+    expect(controller.state.voices.single.collectionId, isNull);
+
+    final afterDelete = VoiceLibraryController(paths: paths);
+    expect(afterDelete.state.collections, isEmpty);
+    expect(afterDelete.state.voices.single.collectionId, isNull);
   });
 }
